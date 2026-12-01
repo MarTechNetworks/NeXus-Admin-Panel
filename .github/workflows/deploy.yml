@@ -128,14 +128,16 @@ jobs:
       # The deploy is a script on the host, not an inline `script:` block, so it
       # can be read, diffed and run by hand during an incident. Ship the current
       # copy every run rather than trusting whatever an earlier deploy left there.
-      - name: Copy deploy script to VPS
-        uses: appleboy/scp-action@v0.1.7
+      # The rollback script ships alongside, so the copy on the host always
+      # matches the deploy that just ran.
+      - name: Copy deploy scripts to VPS
+        uses: appleboy/scp-action@v1.0.0
         with:
           host: ${{ secrets.VPS_HOST }}
           port: ${{ secrets.VPS_PORT || 22 }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          source: deploy-zero-downtime.sh
+          source: deploy-zero-downtime.sh,deploy-rollback.sh
           target: /var/www/nexus-admin
           overwrite: true
 
@@ -143,6 +145,10 @@ jobs:
       # it, flip the Traefik service, and only then retire the old container.
       - name: Deploy to VPS
         uses: appleboy/ssh-action@v1.2.5
+        # The registry login happens inside the script, from these variables,
+        # instead of the token being pasted into the SSH command text.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           host: ${{ secrets.VPS_HOST }}
           port: ${{ secrets.VPS_PORT || 22 }}
@@ -154,9 +160,10 @@ jobs:
           # old 240s ceiling could kill it mid-swap -- after the new container is
           # up but before Traefik is repointed.
           command_timeout: 20m
+          envs: GITHUB_TOKEN,GITHUB_ACTOR
           script: |
             set -e
-            echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
-            chmod +x /var/www/nexus-admin/deploy-zero-downtime.sh
+            sed -i 's/\r$//' /var/www/nexus-admin/deploy-zero-downtime.sh /var/www/nexus-admin/deploy-rollback.sh
+            chmod +x /var/www/nexus-admin/deploy-zero-downtime.sh /var/www/nexus-admin/deploy-rollback.sh
             bash /var/www/nexus-admin/deploy-zero-downtime.sh \
               ${{ env.IMAGE }}:${{ github.sha }}

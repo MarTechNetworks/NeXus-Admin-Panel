@@ -1,15 +1,15 @@
 # Multi-stage build for Next.js admin
 # Stage 1: Dependencies
-FROM node:22-alpine AS deps
+FROM node:26-alpine AS deps
 RUN apk add --no-cache libc6-compat
 WORKDIR /app
 
 # Install pnpm. Pinned to the `packageManager` version in package.json: an
 # unpinned global install silently picks up whatever pnpm is latest on the day
 # the image is built, which is how a Node version bump becomes a surprise.
-RUN npm install -g pnpm@11.17.0
+RUN npm install -g pnpm@12.25.1
 
-# Copy package files. pnpm-workspace.yaml is not optional: pnpm 11 reads
+# Copy package files. pnpm-workspace.yaml is not optional: pnpm 11+ reads
 # `allowBuilds` from it, and without it the install aborts with
 # ERR_PNPM_IGNORED_BUILDS on sharp / @parcel/watcher / unrs-resolver.
 COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml ./
@@ -18,15 +18,15 @@ COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 
 # Stage 2: Builder
-FROM node:22-alpine AS builder
+FROM node:26-alpine AS builder
 WORKDIR /app
 
 # Install pnpm. Pinned to the `packageManager` version in package.json: an
 # unpinned global install silently picks up whatever pnpm is latest on the day
 # the image is built, which is how a Node version bump becomes a surprise.
-RUN npm install -g pnpm@11.17.0
+RUN npm install -g pnpm@12.25.1
 
-# Copy package files. pnpm-workspace.yaml is not optional: pnpm 11 reads
+# Copy package files. pnpm-workspace.yaml is not optional: pnpm 11+ reads
 # `allowBuilds` from it, and without it the install aborts with
 # ERR_PNPM_IGNORED_BUILDS on sharp / @parcel/watcher / unrs-resolver.
 COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml ./
@@ -62,13 +62,13 @@ RUN pnpm build
 # Deliberately ahead of the runner stage: `docker build` with no --target builds
 # the LAST stage in the file, so production has to be last. When this stage was
 # last, CI (which passed no target) shipped a `next dev` server to the VPS.
-FROM node:22-alpine AS development
+FROM node:26-alpine AS development
 WORKDIR /app
 
 # Install pnpm. Pinned to the `packageManager` version in package.json: an
 # unpinned global install silently picks up whatever pnpm is latest on the day
 # the image is built, which is how a Node version bump becomes a surprise.
-RUN npm install -g pnpm@11.17.0
+RUN npm install -g pnpm@12.25.1
 
 # Copy package files
 COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml ./
@@ -88,7 +88,7 @@ EXPOSE 3000
 CMD ["pnpm", "dev"]
 
 # Stage 4: Runner (Production) — MUST STAY LAST, see the note on stage 3
-FROM node:22-alpine AS runner
+FROM node:26-alpine AS runner
 WORKDIR /app
 
 # Install curl for health checks
@@ -97,7 +97,7 @@ RUN apk add --no-cache curl
 # Install pnpm. Pinned to the `packageManager` version in package.json: an
 # unpinned global install silently picks up whatever pnpm is latest on the day
 # the image is built, which is how a Node version bump becomes a surprise.
-RUN npm install -g pnpm@11.17.0
+RUN npm install -g pnpm@12.25.1
 
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1

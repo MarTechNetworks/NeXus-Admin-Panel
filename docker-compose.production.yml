@@ -42,7 +42,7 @@ services:
           memory: 256M
     healthcheck:
       # /login is the only route that renders without a session; / redirects.
-      # wget, not curl — the runner stage is node:20-alpine, which ships busybox
+      # wget, not curl — the runner stage is node:26-alpine, which ships busybox
       # wget but no curl, so the old `curl -f` healthcheck could never pass.
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3000/login"]
       interval: 30s

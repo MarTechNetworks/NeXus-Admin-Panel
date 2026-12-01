@@ -50,7 +50,13 @@ ENV_FILE=${ENV_FILE:-/var/www/nexus-admin/.env}
 # Resource ceiling, carried over from docker-compose.production.yml. Dropping it
 # when moving off compose would be a silent regression: this box also runs the
 # backend, Postgres, Redis, IPFS and the public frontend.
+#
+# --memory-swap equal to --memory disables swap for the container (Docker's
+# default lets it page out up to its ceiling again); the reservation is what
+# the kernel tries to keep resident for it under host pressure. Both ported from
+# the pms deploy.
 MEMORY_LIMIT=${MEMORY_LIMIT:-512m}
+MEMORY_RESERVATION=${MEMORY_RESERVATION:-128m}
 CPU_LIMIT=${CPU_LIMIT:-0.5}
 
 # How many tagged images per repo to retain after a successful deploy. This is a
@@ -80,6 +86,17 @@ MANAGED_IMAGE_PREFIX=${MANAGED_IMAGE_PREFIX:-ghcr.io/martechnetworks}
 LOCK_FILE=${LOCK_FILE:-/var/lock/nexus-deploy.lock}
 LOCK_WAIT=${LOCK_WAIT:-900}
 
+# Deploy freeze. One file on the host stops every NeXus deploy (backend,
+# frontend, admin) before anything is pulled or touched, so an incident can be
+# investigated without a pipeline replacing the container under it:
+#   echo "reason" > /etc/nexus/DEPLOY_FREEZE      (rm it to resume)
+FREEZE_FILE=${FREEZE_FILE:-/etc/nexus/DEPLOY_FREEZE}
+if [ -f "$FREEZE_FILE" ]; then
+    echo -e "${RED}✗ Deploys are frozen: $(cat "$FREEZE_FILE" 2>/dev/null)${NC}"
+    echo -e "${YELLOW}  Remove $FREEZE_FILE on the host to resume.${NC}"
+    exit 1
+fi
+
 exec 9>"$LOCK_FILE" || { echo -e "${RED}Error: cannot open $LOCK_FILE${NC}"; exit 1; }
 echo -e "${YELLOW}Acquiring host deploy lock...${NC}"
 if ! flock -w "$LOCK_WAIT" 9; then
@@ -87,6 +104,39 @@ if ! flock -w "$LOCK_WAIT" 9; then
     exit 1
 fi
 echo -e "${GREEN}✓ Deploy lock acquired${NC}"
+
+# Memory-pressure gate.
+#
+# The lock serialises deploys, but a deploy that starts while the host is still
+# paging from the previous one stacks another old+new pair on top. On the pms
+# test host four deploys in 18 minutes did exactly that and the box needed a
+# hard reboot.
+#
+# The number is /proc/pressure/memory (PSI), not free memory: it is the kernel's
+# own measure of time tasks spent stalled on memory. Wait up to MEM_PSI_WAIT for
+# `full avg60` to drop under MEM_PSI_MAX, then proceed regardless -- a deploy
+# that never runs is a broken pipeline, a slow one is not.
+MEM_PSI_MAX="${MEM_PSI_MAX:-25}"
+MEM_PSI_WAIT="${MEM_PSI_WAIT:-300}"
+if [ -r /proc/pressure/memory ]; then
+    psi_full_avg60() {
+        sed -n 's/^full .*avg60=\([0-9.]*\).*/\1/p' /proc/pressure/memory | cut -d. -f1
+    }
+    psi_waited=0
+    while [ "$(psi_full_avg60)" -ge "$MEM_PSI_MAX" ] 2>/dev/null; do
+        if [ "$psi_waited" -ge "$MEM_PSI_WAIT" ]; then
+            echo -e "${YELLOW}⚠ Host still under memory pressure after ${MEM_PSI_WAIT}s (full avg60=$(psi_full_avg60)%) - proceeding anyway${NC}"
+            free -m | sed 's/^/    /'
+            break
+        fi
+        if [ "$psi_waited" -eq 0 ]; then
+            echo -e "${YELLOW}Host under memory pressure (full avg60=$(psi_full_avg60)%, limit ${MEM_PSI_MAX}%) - waiting for it to settle...${NC}"
+        fi
+        sleep 15
+        psi_waited=$((psi_waited + 15))
+    done
+    echo -e "${GREEN}✓ Memory pressure OK (full avg60=$(psi_full_avg60)%, MemAvailable $(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo) MB)${NC}"
+fi
 
 # ── Refuse to deploy if the proxy half of the swap is not there ──────────────
 #
@@ -126,11 +176,35 @@ require_traefik
 
 # ---------------------------------------------------------------- disk hygiene
 
-# Bytes available on the filesystem holding the image store. `docker info`
-# reports /var/lib/docker, but a host on the containerd snapshotter extracts
-# layers into /var/lib/containerd. /var/lib covers both.
+# Run as root: directly when the deploy user is root, through passwordless sudo
+# otherwise. Never prompts -- a deploy must not hang on a password.
+as_root() {
+    if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -n "$@"; fi
+}
+
+# Where the pulled layers actually land.
+#
+# `docker info` reports /var/lib/docker, but on the containerd snapshotter the
+# content store and snapshots live under containerd's root, which can be moved
+# to another disk in /etc/containerd/config.toml (`root = ...`). The pms host did
+# exactly that, and `df /var/lib` then answered for the wrong disk. Read the path
+# from the config; the default is the fallback.
+containerd_root() {
+    local root
+    root=$(sed -n 's/^[[:space:]]*root[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' \
+        /etc/containerd/config.toml 2>/dev/null | head -1)
+    printf '%s\n' "${root:-/var/lib/containerd}"
+}
+
+# Bytes available for a pull: the smaller of the two filesystems Docker writes
+# to. The pull needs the containerd root; starting the container still writes
+# metadata and its stdout log under /var/lib/docker. On one disk both agree.
 free_bytes() {
-    df -B1 --output=avail /var/lib 2>/dev/null | tail -1
+    local a b
+    a=$(df -B1 --output=avail "$(containerd_root)" 2>/dev/null | tail -1)
+    b=$(df -B1 --output=avail /var/lib/docker 2>/dev/null | tail -1)
+    a=${a:-0}; b=${b:-0}
+    if [ "$a" -lt "$b" ]; then printf '%s\n' "$a"; else printf '%s\n' "$b"; fi
 }
 
 human_gb() {
@@ -235,6 +309,31 @@ release_stale_pins() {
         done
 }
 
+# Non-Docker residue on the deploy host.
+#
+# Docker reclaim can free exactly zero bytes and the disk still be full: on the
+# pms host every image was inside the keep-N window and every container holding
+# one was running, while the space had gone to things no pipeline ever looked at.
+# Everything swept here is already-consumed by construction -- a package cache,
+# a log nobody reads. None of it is state.
+reclaim_host_space() {
+    # .deb archives for packages that are already installed.
+    as_root apt-get clean >/dev/null 2>&1 || true
+
+    # npm's global cache under root. No pipeline writes it; the occasional
+    # root-run npm/npx on the host does, and nothing reads it back.
+    as_root rm -rf /root/.npm/_cacache >/dev/null 2>&1 || true
+
+    # Container stdout logs for containers no pipeline recreates. The app
+    # containers get max-size/max-file at `docker run` and rotate themselves;
+    # Postgres, Redis, IPFS and Traefik were started by hand with the daemon's
+    # default json-file driver, which has no cap at all. Truncating a live
+    # json.log in place is safe: the daemon holds the fd open and resumes at
+    # offset zero. Only files past 20MB are touched.
+    as_root find /var/lib/docker/containers -name '*-json.log' -size +20M \
+        -exec truncate -s 0 {} \; >/dev/null 2>&1 || true
+}
+
 # Free space without touching anything a *running* container references. Safe to
 # call at any point, including before the pull -- every stage is a no-op when
 # there is nothing to take.
@@ -266,6 +365,10 @@ reclaim_disk() {
 
     if [ -n "$aggressive" ]; then
         journalctl --vacuum-size=200M >/dev/null 2>&1 || true
+
+        # Non-Docker space. In the aggressive branch only: it is residue, but
+        # the routine post-deploy tidy should not go deleting outside Docker.
+        reclaim_host_space
 
         # Unreferenced images from OUTSIDE the managed namespace: a base image
         # left behind by a manual build, a stale buildkit.
@@ -314,14 +417,25 @@ ensure_disk_space() {
     echo -e "${YELLOW}Only $(human_gb "$avail") free, need ${MIN_FREE_GB}GB${NC}"
     reclaim_disk aggressive
     avail=$(free_bytes)
-    [ "${avail:-0}" -ge "$need" ] && return 0
+    if [ "${avail:-0}" -ge "$need" ]; then
+        return 0
+    fi
 
-    echo -e "${RED}✗ Still only $(human_gb "$avail") free after reclaim - aborting before the pull${NC}"
-    echo -e "${RED}  Nothing has changed; the current container is still serving.${NC}"
-    echo -e "${YELLOW}  Everything left is pinned by a RUNNING container, which reclaim will${NC}"
-    echo -e "${YELLOW}  never touch. Current holders:${NC}"
+    # Warn, do not block.
+    #
+    # The shortfall is a *prediction* that the pull will not fit, and on the pms
+    # host that prediction was wrong often enough to be worse than the failure it
+    # guarded against: it refused a deploy at 1.3GB that would have fitted. The
+    # original reason for blocking -- a run dying mid-extract and nothing ever
+    # cleaning up after it -- is closed independently by the on_exit trap, which
+    # reclaims aggressively after any failed run. So a pull that really does not
+    # fit now fails at the pull, is retried, leaves the live container serving,
+    # and cleans up after itself.
+    echo -e "${YELLOW}  Proceeding anyway - the pull may still fit, and a failed one${NC}"
+    echo -e "${YELLOW}  reclaims on exit. Current image holders, for the record:${NC}"
     docker ps -a --format '    {{.Names}}  ->  {{.Image}}  ({{.Status}})'
-    return 1
+    echo -e "${YELLOW}  If one of these is a manual/scratch container: docker rm -f <name>${NC}"
+    return 0
 }
 
 pull_with_retry() {
@@ -338,6 +452,61 @@ pull_with_retry() {
         sleep $((attempt * 10))
         attempt=$((attempt + 1))
     done
+}
+
+# Tell the kernel which container to kill when the HOST runs out of memory.
+#
+# A global OOM, as opposed to a cgroup one, ignores every --memory ceiling and
+# kills the largest process on the machine. On the pms host that was the
+# database, mid-cutover, and the whole API 500'd until it came back. A deploy
+# briefly runs old and new side by side, which is exactly that peak.
+#
+# oom_score_adj biases the choice: negative for whatever losing is an outage,
+# positive for what is retried or re-fetched. Applied live to every pid in each
+# container's cgroup, and never allowed to fail a deploy.
+#
+# Shared verbatim with Frontend/deploy-zero-downtime.sh and Backend/deploy/deploy.sh.
+oom_bias_for() {
+    case "$1" in
+        nexus-postgres|postgres*)                       echo -900 ;;
+        nexus-redis|redis*)                             echo -800 ;;
+        nexus-traefik|traefik)                          echo -700 ;;
+        nexus-backend|nexus-backend-new)                echo -500 ;;
+        nexus-frontend*|nexus-admin|nexus-admin-new)    echo -300 ;;
+        ipfs-node|ipfs*)                                echo 500 ;;
+        *) echo "" ;;
+    esac
+}
+
+ensure_oom_priorities() {
+    local name bias cid procs pid applied=0
+
+    if ! as_root true 2>/dev/null; then
+        echo -e "${YELLOW}  ⚠ Not root and no passwordless sudo - OOM priorities left at the kernel default${NC}"
+        return 0
+    fi
+
+    while read -r name; do
+        [ -n "$name" ] || continue
+        bias=$(oom_bias_for "$name")
+        [ -n "$bias" ] || continue
+
+        cid=$(docker inspect -f '{{.Id}}' "$name" 2>/dev/null) || continue
+        procs=/sys/fs/cgroup/system.slice/docker-$cid.scope/cgroup.procs
+        if as_root test -r "$procs" 2>/dev/null; then
+            for pid in $(as_root cat "$procs" 2>/dev/null); do
+                echo "$bias" | as_root tee "/proc/$pid/oom_score_adj" >/dev/null 2>&1 || true
+            done
+        else
+            pid=$(docker inspect -f '{{.State.Pid}}' "$name" 2>/dev/null)
+            if [ "${pid:-0}" -gt 0 ] 2>/dev/null; then
+                echo "$bias" | as_root tee "/proc/$pid/oom_score_adj" >/dev/null 2>&1 || true
+            fi
+        fi
+        applied=$((applied + 1))
+    done <<< "$(docker ps --format '{{.Names}}')"
+
+    echo -e "${GREEN}  ✓ OOM priorities set on $applied container(s); Postgres and Redis are last to be killed${NC}"
 }
 
 # Reclaim on the way out of a *failed* deploy too. A failure still leaves the
@@ -369,8 +538,33 @@ echo -e "${GREEN}=== Zero-Downtime Admin Deployment ===${NC}"
 echo -e "${YELLOW}Image: $NEW_IMAGE${NC}"
 echo -e "${YELLOW}Live port: $LIVE_PORT  Standby port: $STANDBY_PORT${NC}"
 
-echo -e "${YELLOW}[1/5] Pulling image...${NC}"
-pull_with_retry "$NEW_IMAGE"
+# Deploy an image already in the local store instead of fetching it from ghcr.
+# For the day CI cannot hand over an image but the host is healthy: build on the
+# box, then `SKIP_PULL=true ./deploy-zero-downtime.sh <local-tag>`. Off by
+# default, and never inferred from "the tag happens to exist locally": a normal
+# deploy must always take the image CI actually published.
+SKIP_PULL=${SKIP_PULL:-false}
+
+if [ "$SKIP_PULL" = "true" ]; then
+    echo -e "${YELLOW}[1/5] SKIP_PULL=true - using local image${NC}"
+    if ! docker image inspect "$NEW_IMAGE" >/dev/null 2>&1; then
+        echo -e "${RED}✗ SKIP_PULL=true but $NEW_IMAGE is not in the local image store${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}✓ Found $NEW_IMAGE locally${NC}"
+else
+    echo -e "${YELLOW}[1/5] Pulling image...${NC}"
+    # Logged in here, from the environment, rather than by CI pasting the token
+    # into the SSH command line. Without GITHUB_TOKEN (a manual run) the host's
+    # stored credentials are used as they are.
+    if [ -n "${GITHUB_TOKEN:-}" ]; then
+        echo "$GITHUB_TOKEN" | docker login ghcr.io -u "${GITHUB_ACTOR:-github-actions}" --password-stdin
+    fi
+    # This step used to go straight to the pull: no space check and no
+    # pre-pull reclaim, unlike its frontend sibling.
+    ensure_disk_space
+    pull_with_retry "$NEW_IMAGE"
+fi
 
 echo -e "${YELLOW}[2/5] Starting new container on standby port $STANDBY_PORT...${NC}"
 
@@ -400,7 +594,10 @@ docker run -d \
     --restart no \
     --network "$NETWORK" \
     -p "127.0.0.1:$STANDBY_PORT:3000" \
+    --log-opt max-size=10m --log-opt max-file=3 \
     --memory "$MEMORY_LIMIT" \
+    --memory-swap "$MEMORY_LIMIT" \
+    --memory-reservation "$MEMORY_RESERVATION" \
     --cpus "$CPU_LIMIT" \
     "${ENV_ARGS[@]}" \
     --health-cmd="wget --no-verbose --tries=1 --spider http://127.0.0.1:3000/login || exit 1" \
@@ -443,6 +640,9 @@ if [ "$HEALTHY" != "true" ]; then
     exit 1
 fi
 echo -e "${GREEN}✓ New container is healthy${NC}"
+
+# Stamp the OOM bias before this container takes traffic.
+ensure_oom_priorities
 
 # Point the Traefik service at $1. printf rather than a heredoc so no CRLF can
 # reach the YAML if this file is ever edited on Windows. Mirrors
@@ -535,12 +735,8 @@ docker rename "$CONTAINER-new" "$CONTAINER"
 docker update --restart unless-stopped "$CONTAINER"
 
 echo -e "${GREEN}✓ Admin console live on port $STANDBY_PORT${NC}"
-echo -e "${YELLOW}  Roll back by hand if the registry is the problem:${NC}"
-echo -e "${YELLOW}    docker rm -f $CONTAINER && docker rename $CONTAINER-prev $CONTAINER${NC}"
-echo -e "${YELLOW}    docker start $CONTAINER${NC}"
-echo -e "${YELLOW}    sed -i 's|127.0.0.1:$STANDBY_PORT|127.0.0.1:$LIVE_PORT|' $UPSTREAM_FILE${NC}"
-# No reload in that rollback: Traefik watches the directory and adopts the edit
-# by itself, which is the one way this is simpler than nginx was.
+echo -e "${YELLOW}  Roll back to the previous release (no pull, no registry needed):${NC}"
+echo -e "${YELLOW}    bash $(dirname "$0")/deploy-rollback.sh${NC}"
 
 echo -e "${YELLOW}Cleaning up old Docker images (keeping newest $KEEP_IMAGES per repo)...${NC}"
 reclaim_disk
