@@ -10,7 +10,7 @@
  * Everything else is ordered by blast radius: money, then per-collection flags,
  * then the two instructions that hand over or freeze the program itself.
  */
-import { BN } from '@coral-xyz/anchor'
+import { BN } from '@anchor-lang/core'
 import {
   PublicKey,
   SystemProgram,
@@ -21,8 +21,12 @@ import {
 } from '@solana/web3.js'
 import {
   accounts,
+  anchorAccounts,
+  anchorKey,
+  anchorMetas,
   derivePlatformFeeConfigPda,
   deriveRegistryPda,
+  fromAnchorIx,
   getProgram,
 } from '../solana/program'
 import { lamportsToSol, solToLamports } from './format'
@@ -32,6 +36,9 @@ import type { AuthorityChange, AuthorityDraft, AuthorityIxKind, AuthoritySnapsho
 export const MAX_TX_BYTES = 1232
 /** Leave room for the real blockhash/signature we swap in at send time. */
 const SIZE_HEADROOM = 32
+
+/** web3.js 3.x brands blockhashes (Kit's `Blockhash`); derived here so Kit need not be a direct dependency. */
+export type Blockhash = NonNullable<Transaction['recentBlockhash']>
 
 export interface AuthorityStep {
   kind: AuthorityIxKind
@@ -68,8 +75,10 @@ export async function buildAuthorityPlan(params: BuildPlanParams): Promise<Autho
   const { connection, authority, snapshot, draft, changes } = params
   const programId = new PublicKey(snapshot.programId)
   const program = getProgram(connection, programId)
-  const registry = deriveRegistryPda(programId)
-  const feeConfigPda = derivePlatformFeeConfigPda(programId)
+  const [registry, feeConfigPda] = await Promise.all([
+    deriveRegistryPda(programId),
+    derivePlatformFeeConfigPda(programId),
+  ])
 
   const keysFor = (kind: AuthorityIxKind, collectionPda?: string) =>
     changes
@@ -86,10 +95,10 @@ export async function buildAuthorityPlan(params: BuildPlanParams): Promise<Autho
       label: 'Lift emergency pause',
       detail: 'Minting resumes across every registered collection.',
       changeKeys: keysFor('emergency_unpause_all'),
-      instruction: await program.methods
+      instruction: fromAnchorIx(await program.methods
         .emergencyUnpauseAll()
-        .accountsPartial({ registry, authority })
-        .instruction(),
+        .accountsPartial(anchorAccounts({ registry, authority }))
+        .instruction()),
     })
   }
 
@@ -107,24 +116,24 @@ export async function buildAuthorityPlan(params: BuildPlanParams): Promise<Autho
       isWritable: false,
     }))
 
-    const args = [recipients, sharesBps, new BN(feeLamports.toString())] as const
+    const args = [recipients.map(anchorKey), sharesBps, new BN(feeLamports.toString())] as const
 
-    const instruction = snapshot.feeConfig.exists
+    const instruction = fromAnchorIx(snapshot.feeConfig.exists
       ? await program.methods
           .updatePlatformFeeConfig(...args)
-          .accountsPartial({ platformFeeConfig: feeConfigPda, registry, authority })
-          .remainingAccounts(remaining)
+          .accountsPartial(anchorAccounts({ platformFeeConfig: feeConfigPda, registry, authority }))
+          .remainingAccounts(anchorMetas(remaining))
           .instruction()
       : await program.methods
           .initPlatformFeeConfig(...args)
-          .accountsPartial({
+          .accountsPartial(anchorAccounts({
             platformFeeConfig: feeConfigPda,
             registry,
             authority,
             systemProgram: SystemProgram.programId,
-          })
-          .remainingAccounts(remaining)
-          .instruction()
+          }))
+          .remainingAccounts(anchorMetas(remaining))
+          .instruction())
 
     steps.push({
       kind: snapshot.feeConfig.exists ? 'update_platform_fee_config' : 'init_platform_fee_config',
@@ -147,10 +156,10 @@ export async function buildAuthorityPlan(params: BuildPlanParams): Promise<Autho
       label: change.label,
       detail: `${change.before} → ${change.after}`,
       changeKeys: [change.key],
-      instruction: await program.methods
+      instruction: fromAnchorIx(await program.methods
         .updatePlatformFee(new BN((solToLamports(override.platformFeeSol) ?? BigInt(0)).toString()))
-        .accountsPartial({ collection: new PublicKey(pda), registry, authority })
-        .instruction(),
+        .accountsPartial(anchorAccounts({ collection: new PublicKey(pda), registry, authority }))
+        .instruction()),
     })
   }
 
@@ -163,10 +172,10 @@ export async function buildAuthorityPlan(params: BuildPlanParams): Promise<Autho
       label: change.label,
       detail: `${change.before} → ${change.after}`,
       changeKeys: [change.key],
-      instruction: await program.methods
+      instruction: fromAnchorIx(await program.methods
         .updateFeatured(override.featured)
-        .accountsPartial({ collection: new PublicKey(pda), registry, authority })
-        .instruction(),
+        .accountsPartial(anchorAccounts({ collection: new PublicKey(pda), registry, authority }))
+        .instruction()),
     })
   }
 
@@ -178,10 +187,10 @@ export async function buildAuthorityPlan(params: BuildPlanParams): Promise<Autho
       label: 'Propose registry authority',
       detail: `${next.toBase58()} must accept before control transfers.`,
       changeKeys: keysFor('propose_registry_admin'),
-      instruction: await program.methods
-        .proposeRegistryAdmin(next)
-        .accountsPartial({ registry, authority })
-        .instruction(),
+      instruction: fromAnchorIx(await program.methods
+        .proposeRegistryAdmin(anchorKey(next))
+        .accountsPartial(anchorAccounts({ registry, authority }))
+        .instruction()),
     })
   }
 
@@ -192,13 +201,13 @@ export async function buildAuthorityPlan(params: BuildPlanParams): Promise<Autho
       label: 'Initiate upgrade',
       detail: `Opens the timelock; minting is blocked until it is completed or cancelled.`,
       changeKeys: keysFor('initiate_upgrade'),
-      instruction: await program.methods
+      instruction: fromAnchorIx(await program.methods
         .initiateUpgrade(
-          new PublicKey(draft.upgrade.newProgramId.trim()),
+          anchorKey(new PublicKey(draft.upgrade.newProgramId.trim())),
           new BN(draft.upgrade.delaySeconds),
         )
-        .accountsPartial({ registry, authority })
-        .instruction(),
+        .accountsPartial(anchorAccounts({ registry, authority }))
+        .instruction()),
     })
   }
   if (has('cancel_upgrade')) {
@@ -207,10 +216,10 @@ export async function buildAuthorityPlan(params: BuildPlanParams): Promise<Autho
       label: 'Cancel upgrade',
       detail: 'Clears the pending upgrade and unblocks minting.',
       changeKeys: keysFor('cancel_upgrade'),
-      instruction: await program.methods
+      instruction: fromAnchorIx(await program.methods
         .cancelUpgrade()
-        .accountsPartial({ registry, authority })
-        .instruction(),
+        .accountsPartial(anchorAccounts({ registry, authority }))
+        .instruction()),
     })
   }
   if (has('complete_upgrade')) {
@@ -219,10 +228,10 @@ export async function buildAuthorityPlan(params: BuildPlanParams): Promise<Autho
       label: 'Complete upgrade',
       detail: 'Closes the upgrade window and restores minting.',
       changeKeys: keysFor('complete_upgrade'),
-      instruction: await program.methods
+      instruction: fromAnchorIx(await program.methods
         .completeUpgrade()
-        .accountsPartial({ registry, authority })
-        .instruction(),
+        .accountsPartial(anchorAccounts({ registry, authority }))
+        .instruction()),
     })
   }
 
@@ -233,10 +242,10 @@ export async function buildAuthorityPlan(params: BuildPlanParams): Promise<Autho
       label: 'Emergency pause',
       detail: 'Halts minting platform-wide until it is lifted.',
       changeKeys: keysFor('emergency_pause_all'),
-      instruction: await program.methods
+      instruction: fromAnchorIx(await program.methods
         .emergencyPauseAll()
-        .accountsPartial({ registry, authority })
-        .instruction(),
+        .accountsPartial(anchorAccounts({ registry, authority }))
+        .instruction()),
     })
   }
 
@@ -288,14 +297,26 @@ function packBatches(steps: AuthorityStep[], feePayer: PublicKey): AuthorityBatc
   return batches
 }
 
-/** Serialized byte length with a placeholder blockhash and unsigned signature slot. */
+/**
+ * Serialized byte length with a placeholder blockhash and unsigned signature slots:
+ * the compact-u16 signature count, 64 bytes per required signature, then the
+ * message. Computed from the compiled message because web3.js 3.x serializes a
+ * whole transaction asynchronously, and the packer measures in a tight loop.
+ */
 function measure(instructions: TransactionInstruction[], feePayer: PublicKey): number {
   const tx = new Transaction()
   tx.feePayer = feePayer
   // 32 zero bytes: a structurally valid blockhash, so the size matches the real one.
-  tx.recentBlockhash = PublicKey.default.toBase58()
+  tx.recentBlockhash = PublicKey.default.toBase58() as string as Blockhash
   instructions.forEach((ix) => tx.add(ix))
-  return tx.serialize({ requireAllSignatures: false, verifySignatures: false }).length
+  const message = tx.compileMessage()
+  const signatures = message.header.numRequiredSignatures
+  return compactU16Length(signatures) + signatures * 64 + message.serialize().length
+}
+
+/** Bytes a compact-u16 (Solana's shortvec) takes to encode `n`. */
+function compactU16Length(n: number): number {
+  return n < 0x80 ? 1 : n < 0x4000 ? 2 : 3
 }
 
 /**
@@ -307,7 +328,7 @@ export async function prepareBatch(
   connection: Connection,
   batch: AuthorityBatch,
   feePayer: PublicKey,
-): Promise<{ transaction: Transaction; blockhash: string; lastValidBlockHeight: number }> {
+): Promise<{ transaction: Transaction; blockhash: Blockhash; lastValidBlockHeight: bigint }> {
   const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed')
   const transaction = new Transaction()
   transaction.feePayer = feePayer
@@ -389,7 +410,7 @@ export const IX_LABELS: Record<AuthorityIxKind, string> = {
 export async function confirmSignature(
   connection: Connection,
   signature: string,
-  blockhash: string,
+  blockhash: Blockhash,
 ): Promise<void> {
   const POLL_MS = 1_500
   const MAX_ATTEMPTS = 120

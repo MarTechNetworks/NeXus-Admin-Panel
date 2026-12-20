@@ -6,6 +6,7 @@
  * in this app; switching networks is a backend env change.
  */
 import { Connection } from '@solana/web3.js'
+import { rememberConnectionFetch } from './program'
 import { configureRpcPool, rpcPoolFetch } from './rpc-pool'
 
 export interface ChainConfig {
@@ -84,6 +85,8 @@ export function getConnection(cfg: ChainConfig): Connection {
   let conn = connections.get(key)
   if (!conn) {
     conn = new Connection(cfg.rpcUrl, { commitment: cfg.commitment, fetch: rpcPoolFetch })
+    // Anchor's own (web3.js 1.x) connection must route through the pool as well.
+    rememberConnectionFetch(conn, rpcPoolFetch)
     connections.set(key, conn)
   }
   return conn

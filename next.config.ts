@@ -6,6 +6,11 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   turbopack: {
     root: process.cwd(),
+    resolveAlias: {
+      // See src/lib/shims/empty-module.ts: @anchor-lang/core's browser bundle
+      // references `fs` in a Node-only helper the console never calls.
+      fs: { browser: './src/lib/shims/empty-module.ts' },
+    },
   },
   typescript: {
     tsconfigPath: isProduction ? "tsconfig.build.json" : "tsconfig.json",

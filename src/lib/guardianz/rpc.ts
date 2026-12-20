@@ -18,7 +18,7 @@
  * An explicitly configured `GUARDIANZ_RPC_URL` (a paid endpoint) is a human vouching for an
  * endpoint and is left alone — it is dialled directly, with no pool and no failover.
  */
-import { Connection } from '@solana/web3.js'
+import { Connection, type Commitment } from '@solana/web3.js'
 
 import { getChainConfig } from '@/lib/solana/chain-config'
 import { rpcPoolFetch } from '@/lib/solana/rpc-pool'
@@ -60,5 +60,17 @@ export const guardianzFetch: typeof fetch = async (input, init) => {
  * decides where the bytes actually go.
  */
 export function guardianzConnection(): Connection {
-  return new Connection(GUARDIANZ_RPC_URL, { commitment: 'confirmed', fetch: guardianzFetch })
+  const { endpoint, config } = guardianzRpcEndpoint()
+  return new Connection(endpoint, config)
+}
+
+/**
+ * The same endpoint and settings as plain values, for libraries that build their own
+ * connection (Umi's web3.js adapters are web3.js 1.x code and cannot take a 3.x one).
+ */
+export function guardianzRpcEndpoint(): {
+  endpoint: string
+  config: { commitment: Commitment; fetch: typeof fetch }
+} {
+  return { endpoint: GUARDIANZ_RPC_URL, config: { commitment: 'confirmed', fetch: guardianzFetch } }
 }

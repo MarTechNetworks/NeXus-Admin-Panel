@@ -53,8 +53,10 @@ export async function loadAuthoritySnapshot(
   const program = getProgram(connection, programId)
   const ns = accounts(program)
 
-  const registryPda = deriveRegistryPda(programId)
-  const platformFeeConfigPda = derivePlatformFeeConfigPda(programId)
+  const [registryPda, platformFeeConfigPda] = await Promise.all([
+    deriveRegistryPda(programId),
+    derivePlatformFeeConfigPda(programId),
+  ])
 
   // fetchNullable already answers "no such account" with null, so anything it *throws* is the RPC
   // or the layout failing — never an empty chain. Swallowing that to null made a dead endpoint
@@ -221,7 +223,7 @@ export async function checkRecipientsRentExempt(
   // wallet is 0 bytes, but a PDA or token account used as a fee sink is not, and
   // guessing the rate would put the pre-flight out of step with the runtime.
   const sizes = new Set<number>([0, ...infos.map((info) => info?.data.length ?? 0)])
-  const minimums = new Map<number, number>()
+  const minimums = new Map<number, bigint>()
   await Promise.all(
     [...sizes].map(async (size) => {
       minimums.set(size, await connection.getMinimumBalanceForRentExemption(size))
@@ -232,10 +234,12 @@ export async function checkRecipientsRentExempt(
     const info = infos[i]
     // A non-existent account has zero lamports, which is never rent exempt.
     if (!info) return { address, lamports: 0, rentExempt: false }
-    const minimum = minimums.get(info.data.length) ?? minimums.get(0) ?? 0
+    // Compared as bigint (web3.js 3.x lamports); narrowed to number only for the UI,
+    // which shows wallet balances far below 2^53 lamports.
+    const minimum = minimums.get(info.data.length) ?? minimums.get(0) ?? BigInt(0)
     return {
       address,
-      lamports: info.lamports,
+      lamports: Number(info.lamports),
       rentExempt: info.lamports >= minimum,
     }
   })

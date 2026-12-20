@@ -294,12 +294,13 @@ export function useAuthorityConsole() {
         }
 
         setSubmit((s) => ({ ...s, phase: 'awaiting-signature' }))
+        // Resolves to the signed wire bytes (see lib/solana/wallet-tx.ts).
         const signed = await wallet.signTransaction(transaction)
 
         setSubmit((s) => ({ ...s, phase: 'sending' }))
-        const signature = await connection.sendRawTransaction(signed.serialize(), {
+        const signature = await connection.sendRawTransaction(signed, {
           skipPreflight: false,
-          maxRetries: 3,
+          maxRetries: BigInt(3),
         })
         signatures.push(signature)
         setSubmit((s) => ({ ...s, phase: 'confirming', signatures: [...signatures] }))

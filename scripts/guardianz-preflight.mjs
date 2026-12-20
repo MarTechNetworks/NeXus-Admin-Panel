@@ -108,7 +108,9 @@ async function main() {
 
   // Live numbers, so the candy machine size in the simulation is the real one.
   const collAcct = await connection.getAccountInfo(new (await import('@solana/web3.js')).PublicKey(COLLECTION))
-  const numMinted = collAcct.data.readUInt32LE(1 + 32 + 4 + collAcct.data.readUInt32LE(33) + 4 + collAcct.data.readUInt32LE(37 + collAcct.data.readUInt32LE(33)))
+  // web3.js 3.x returns account data as a Uint8Array; the offsets below read it as a Buffer.
+  const data = Buffer.from(collAcct.data)
+  const numMinted = data.readUInt32LE(1 + 32 + 4 + data.readUInt32LE(33) + 4 + data.readUInt32LE(37 + data.readUInt32LE(33)))
   const remaining = TOTAL_SUPPLY - numMinted
   console.log(`minted ${numMinted} → remaining ${remaining}`)
 

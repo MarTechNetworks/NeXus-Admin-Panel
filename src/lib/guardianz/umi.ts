@@ -12,26 +12,32 @@
  *
  * The signer is built from this app's own `useWallet()` (src/lib/solana/wallet.tsx),
  * which exposes exactly the two things Umi's wallet-adapter signer needs — a public
- * key and `signTransaction` — so no @solana/wallet-adapter dependency is pulled in.
+ * key and a signer for 1.x transactions — so no @solana/wallet-adapter dependency is
+ * pulled in. Umi's web3.js adapters are 1.x code (see wallet-tx.ts): they build 1.x
+ * transactions themselves and are handed a 1.x key, so nothing crosses versions here.
  */
 import { createUmi } from '@metaplex-foundation/umi-bundle-defaults'
 import { walletAdapterIdentity } from '@metaplex-foundation/umi-signer-wallet-adapters'
 import { mplCore } from '@metaplex-foundation/mpl-core'
 import { mplCandyMachine } from '@metaplex-foundation/mpl-core-candy-machine'
 import type { Umi } from '@metaplex-foundation/umi'
-import type { PublicKey, Transaction, VersionedTransaction } from '@solana/web3.js'
+import type { PublicKey } from '@solana/web3.js'
 
-import { guardianzConnection } from '@/lib/guardianz/rpc'
+import { guardianzConnection, guardianzRpcEndpoint } from '@/lib/guardianz/rpc'
+import { toWalletPublicKey, type WalletTransaction } from '@/lib/solana/wallet-tx'
 
 /** The subset of the admin wallet context that a signer needs. */
 export interface SigningWallet {
   publicKey: PublicKey | null
-  signTransaction<T extends Transaction | VersionedTransaction>(tx: T): Promise<T>
+  signWalletTransaction<T extends WalletTransaction>(tx: T): Promise<T>
 }
 
 /** Read-only Umi. No identity; fine for fetches. */
 export function readUmi(): Umi {
-  return createUmi(guardianzConnection()).use(mplCore()).use(mplCandyMachine())
+  // Umi takes an endpoint plus connection config rather than a 3.x Connection, and
+  // builds its own 1.x one from them — same URL, commitment and pooled fetch.
+  const { endpoint, config } = guardianzRpcEndpoint()
+  return createUmi(endpoint, config).use(mplCore()).use(mplCandyMachine())
 }
 
 /** Umi that signs with the connected admin wallet. */
@@ -39,11 +45,11 @@ export function walletUmi(wallet: SigningWallet): Umi {
   if (!wallet.publicKey) throw new Error('No wallet connected')
   return readUmi().use(
     walletAdapterIdentity({
-      publicKey: wallet.publicKey,
-      signTransaction: wallet.signTransaction,
-      signAllTransactions: async <T extends Transaction | VersionedTransaction>(txs: T[]) => {
+      publicKey: toWalletPublicKey(wallet.publicKey),
+      signTransaction: wallet.signWalletTransaction,
+      signAllTransactions: async <T extends WalletTransaction>(txs: T[]) => {
         const out: T[] = []
-        for (const tx of txs) out.push(await wallet.signTransaction(tx))
+        for (const tx of txs) out.push(await wallet.signWalletTransaction(tx))
         return out
       },
     }),

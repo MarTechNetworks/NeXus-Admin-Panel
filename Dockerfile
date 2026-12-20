@@ -7,12 +7,12 @@ WORKDIR /app
 # Install pnpm. Pinned to the `packageManager` version in package.json: an
 # unpinned global install silently picks up whatever pnpm is latest on the day
 # the image is built, which is how a Node version bump becomes a surprise.
-RUN npm install -g pnpm@12.25.1
+RUN npm install -g pnpm@12.30.1
 
 # Copy package files. pnpm-workspace.yaml is not optional: pnpm 11+ reads
 # `allowBuilds` from it, and without it the install aborts with
 # ERR_PNPM_IGNORED_BUILDS on sharp / @parcel/watcher / unrs-resolver.
-COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml ./
+COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml .pnpmfile.cjs ./
 
 # Install dependencies
 RUN pnpm install --frozen-lockfile
@@ -24,12 +24,12 @@ WORKDIR /app
 # Install pnpm. Pinned to the `packageManager` version in package.json: an
 # unpinned global install silently picks up whatever pnpm is latest on the day
 # the image is built, which is how a Node version bump becomes a surprise.
-RUN npm install -g pnpm@12.25.1
+RUN npm install -g pnpm@12.30.1
 
 # Copy package files. pnpm-workspace.yaml is not optional: pnpm 11+ reads
 # `allowBuilds` from it, and without it the install aborts with
 # ERR_PNPM_IGNORED_BUILDS on sharp / @parcel/watcher / unrs-resolver.
-COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml ./
+COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml .pnpmfile.cjs ./
 
 # Install dependencies
 RUN pnpm install --frozen-lockfile
@@ -68,10 +68,10 @@ WORKDIR /app
 # Install pnpm. Pinned to the `packageManager` version in package.json: an
 # unpinned global install silently picks up whatever pnpm is latest on the day
 # the image is built, which is how a Node version bump becomes a surprise.
-RUN npm install -g pnpm@12.25.1
+RUN npm install -g pnpm@12.30.1
 
 # Copy package files
-COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml ./
+COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml .pnpmfile.cjs ./
 
 # Install dependencies
 RUN pnpm install
@@ -97,7 +97,7 @@ RUN apk add --no-cache curl
 # Install pnpm. Pinned to the `packageManager` version in package.json: an
 # unpinned global install silently picks up whatever pnpm is latest on the day
 # the image is built, which is how a Node version bump becomes a surprise.
-RUN npm install -g pnpm@12.25.1
+RUN npm install -g pnpm@12.30.1
 
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1

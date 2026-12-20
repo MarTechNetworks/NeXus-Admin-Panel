@@ -27,6 +27,11 @@ import {
 import { PublicKey, type Transaction, type VersionedTransaction } from '@solana/web3.js'
 
 import { isUserCancellation } from '@/lib/solana/errors'
+import {
+  signedWalletBytes,
+  toWalletTransaction,
+  type WalletTransaction,
+} from '@/lib/solana/wallet-tx'
 
 // ── Injected provider shape ──────────────────────────────────────────────────
 
@@ -35,8 +40,9 @@ interface InjectedProvider {
   isConnected?: boolean
   connect(opts?: { onlyIfTrusted?: boolean }): Promise<{ publicKey?: { toString(): string } }>
   disconnect(): Promise<void>
-  signTransaction<T extends Transaction | VersionedTransaction>(tx: T): Promise<T>
-  signAllTransactions?<T extends Transaction | VersionedTransaction>(txs: T[]): Promise<T[]>
+  // The injected providers are web3.js 1.x code: they take and return 1.x objects.
+  signTransaction<T extends WalletTransaction>(tx: T): Promise<T>
+  signAllTransactions?<T extends WalletTransaction>(txs: T[]): Promise<T[]>
   on?(event: string, handler: (...args: unknown[]) => void): void
   off?(event: string, handler: (...args: unknown[]) => void): void
   removeListener?(event: string, handler: (...args: unknown[]) => void): void
@@ -97,7 +103,14 @@ interface WalletContextValue {
   error: string | null
   connect(id: string): Promise<void>
   disconnect(): Promise<void>
-  signTransaction<T extends Transaction | VersionedTransaction>(tx: T): Promise<T>
+  /**
+   * Have the wallet sign a web3.js 3.x transaction. Resolves to the signed wire
+   * bytes, ready for `connection.sendRawTransaction` (see wallet-tx.ts for why the
+   * wallet never sees the 3.x object itself).
+   */
+  signTransaction(tx: Transaction | VersionedTransaction): Promise<Uint8Array>
+  /** Sign an already 1.x transaction as is — for Umi's wallet-adapter signer. */
+  signWalletTransaction<T extends WalletTransaction>(tx: T): Promise<T>
 }
 
 const WalletContext = createContext<WalletContextValue | null>(null)
@@ -245,13 +258,19 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     }
   }, [walletId, clear])
 
-  const signTransaction = useCallback(
-    async <T extends Transaction | VersionedTransaction>(tx: T): Promise<T> => {
+  const signWalletTransaction = useCallback(
+    async <T extends WalletTransaction>(tx: T): Promise<T> => {
       const provider = providerRef.current
       if (!provider) throw new Error('No wallet connected')
       return provider.signTransaction(tx)
     },
     [],
+  )
+
+  const signTransaction = useCallback(
+    async (tx: Transaction | VersionedTransaction): Promise<Uint8Array> =>
+      signedWalletBytes(await signWalletTransaction(await toWalletTransaction(tx))),
+    [signWalletTransaction],
   )
 
   const value = useMemo<WalletContextValue>(
@@ -266,8 +285,20 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       connect,
       disconnect,
       signTransaction,
+      signWalletTransaction,
     }),
-    [wallets, walletId, publicKey, connecting, ready, error, connect, disconnect, signTransaction],
+    [
+      wallets,
+      walletId,
+      publicKey,
+      connecting,
+      ready,
+      error,
+      connect,
+      disconnect,
+      signTransaction,
+      signWalletTransaction,
+    ],
   )
 
   return <WalletContext.Provider value={value}>{children}</WalletContext.Provider>
