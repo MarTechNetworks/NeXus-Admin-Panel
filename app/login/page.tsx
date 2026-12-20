@@ -15,7 +15,12 @@ function LoginForm() {
   const { login } = useAuth()
   const router = useRouter()
   const searchParams = useSearchParams()
-  const from = searchParams.get('from') ?? '/dashboard'
+  // Only same-site paths: "/x" is fine; "//evil", "/\\evil" and absolute URLs are not.
+  const rawFrom = searchParams.get('from')
+  const from =
+    rawFrom && rawFrom.startsWith('/') && !rawFrom.startsWith('//') && !rawFrom.startsWith('/\\')
+      ? rawFrom
+      : '/dashboard'
   // /reset-password and /verify-email land here with a one-line reason to show.
   const notice = searchParams.get('notice')
 

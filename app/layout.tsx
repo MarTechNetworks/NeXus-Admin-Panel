@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import { headers } from 'next/headers'
 import { Plus_Jakarta_Sans } from 'next/font/google'
 import './globals.css'
 import { Providers } from '@/components/providers/Providers'
@@ -26,11 +27,14 @@ export const metadata: Metadata = {
   },
 }
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode
 }) {
+  // Reading the request headers makes every page render per request, which is what lets
+  // Next stamp the per-request CSP nonce from proxy.ts onto its own scripts.
+  await headers()
   return (
     <html lang="en" className={`dark ${font.variable}`}>
       <body className={font.className}>

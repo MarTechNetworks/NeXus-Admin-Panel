@@ -22,13 +22,13 @@ jobs:
       # Node 24 generation throughout. GitHub forces anything still targeting
       # node20 onto node24 already and warns about it on every run; these majors
       # declare node24 themselves. Matches security.yml, which was bumped first.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -50,7 +50,7 @@ jobs:
       - name: Build and push Docker image
         id: push_attempt_1
         continue-on-error: true
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           push: true
@@ -93,7 +93,7 @@ jobs:
       # the two blocks in sync by hand.
       - name: Build and push Docker image (retry)
         if: steps.push_attempt_1.outcome == 'failure'
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           push: true
@@ -113,7 +113,9 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-24.04
-    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    # main only, including manual runs: a dispatch from another branch must not
+    # reach production.
+    if: github.ref == 'refs/heads/main'
     # Queue deploys, never cancel them. A cancel lands mid-script, after Traefik
     # is repointed but before the old container is retired, or worse. Note this
     # group is per-repository -- the flock in deploy-zero-downtime.sh is what
@@ -123,7 +125,7 @@ jobs:
       group: deployment
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # The deploy is a script on the host, not an inline `script:` block, so it
       # can be read, diffed and run by hand during an incident. Ship the current
@@ -131,10 +133,13 @@ jobs:
       # The rollback script ships alongside, so the copy on the host always
       # matches the deploy that just ran.
       - name: Copy deploy scripts to VPS
-        uses: appleboy/scp-action@v1.0.0
+        uses: appleboy/scp-action@ff85246acaad7bdce478db94a363cd2bf7c90345 # v1.0.0
         with:
           host: ${{ secrets.VPS_HOST }}
           port: ${{ secrets.VPS_PORT || 22 }}
+          # Host key check: SHA256 fingerprint of the server's ECDSA host key (the key
+          # Go's SSH client negotiates first). Empty secret means no check.
+          fingerprint: ${{ secrets.VPS_FINGERPRINT }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           source: deploy-zero-downtime.sh,deploy-rollback.sh
@@ -144,7 +149,7 @@ jobs:
       # Blue-green: boot the new image on the idle port (3020⇄3030), health-check
       # it, flip the Traefik service, and only then retire the old container.
       - name: Deploy to VPS
-        uses: appleboy/ssh-action@v1.2.5
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         # The registry login happens inside the script, from these variables,
         # instead of the token being pasted into the SSH command text.
         env:
@@ -152,6 +157,9 @@ jobs:
         with:
           host: ${{ secrets.VPS_HOST }}
           port: ${{ secrets.VPS_PORT || 22 }}
+          # Host key check: SHA256 fingerprint of the server's ECDSA host key (the key
+          # Go's SSH client negotiates first). Empty secret means no check.
+          fingerprint: ${{ secrets.VPS_FINGERPRINT }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           timeout: 300s

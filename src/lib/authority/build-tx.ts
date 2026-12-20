@@ -29,6 +29,7 @@ import {
   fromAnchorIx,
   getProgram,
 } from '../solana/program'
+import { PINNED_PROGRAM_ID } from '../solana/pinned'
 import { lamportsToSol, solToLamports } from './format'
 import type { AuthorityChange, AuthorityDraft, AuthorityIxKind, AuthoritySnapshot } from './types'
 
@@ -73,6 +74,9 @@ export interface BuildPlanParams {
 
 export async function buildAuthorityPlan(params: BuildPlanParams): Promise<AuthorityPlan> {
   const { connection, authority, snapshot, draft, changes } = params
+  if (snapshot.programId !== PINNED_PROGRAM_ID) {
+    throw new Error('Snapshot program id does not match the pinned program id. Refusing to build.')
+  }
   const programId = new PublicKey(snapshot.programId)
   const program = getProgram(connection, programId)
   const [registry, feeConfigPda] = await Promise.all([
@@ -247,6 +251,11 @@ export async function buildAuthorityPlan(params: BuildPlanParams): Promise<Autho
         .accountsPartial(anchorAccounts({ registry, authority }))
         .instruction()),
     })
+  }
+
+  // Every instruction must target the pinned program; nothing else may be signed here.
+  if (steps.some((s) => s.instruction.programId.toBase58() !== PINNED_PROGRAM_ID)) {
+    throw new Error('An instruction targets an unexpected program. Refusing to build.')
   }
 
   const batches = packBatches(steps, authority)

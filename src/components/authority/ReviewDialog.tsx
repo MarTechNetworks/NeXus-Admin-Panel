@@ -25,6 +25,7 @@ import {
 import { Button } from '@/components/ui/Button'
 import { Callout } from './primitives'
 import { MAX_TX_BYTES, type AuthorityPlan } from '@/lib/authority/build-tx'
+import { PINNED_PROGRAM_ID } from '@/lib/solana/pinned'
 import { pluralize, shortAddress } from '@/lib/authority/format'
 import type { AuthorityChange } from '@/lib/authority/types'
 import type { SubmitState } from '@/lib/authority/useAuthorityConsole'
@@ -170,6 +171,54 @@ export function ReviewDialog({
                         Too many changes to fit in one transaction — your wallet will ask{' '}
                         {plan.batches.length} times, in order. Save fewer changes at once to keep it to one.
                       </Callout>
+                    </div>
+                  )}
+
+                  {/* Decoded instructions: what the wallet will actually be asked to sign */}
+                  {plan && plan.steps.length > 0 && (
+                    <div className="mt-4">
+                      <p className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                        What your wallet will sign
+                      </p>
+                      <ol className="mt-2 space-y-2">
+                        {plan.steps.map((step, i) => {
+                          const programId = step.instruction.programId.toBase58()
+                          const pinned = programId === PINNED_PROGRAM_ID
+                          return (
+                            <li key={`decoded-${step.kind}-${i}`} className="panel-subtle px-3 py-2">
+                              <p className="font-mono text-[11px]" style={{ color: 'var(--accent)' }}>
+                                {i + 1}. {step.kind}
+                              </p>
+                              <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+                                {step.detail}
+                              </p>
+                              <p
+                                className="mt-1 break-all font-mono text-[10px]"
+                                style={{ color: pinned ? 'var(--text-muted)' : 'var(--accent-error)' }}
+                              >
+                                Program {programId} {pinned ? '(pinned launchpad)' : '(NOT the pinned program)'}
+                              </p>
+                              <ul className="mt-1 space-y-0.5">
+                                {step.instruction.keys.map((k, j) => (
+                                  <li
+                                    key={j}
+                                    className="break-all font-mono text-[10px]"
+                                    style={{ color: 'var(--text-muted)' }}
+                                  >
+                                    {k.pubkey.toBase58()}
+                                    {k.isSigner ? ' signer' : ''}
+                                    {k.isWritable ? ' writable' : ' read-only'}
+                                  </li>
+                                ))}
+                              </ul>
+                              <p className="mt-1 break-all font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                                Data ({step.instruction.data.length} bytes):{' '}
+                                {Array.from(step.instruction.data).map((n) => n.toString(16).padStart(2, '0')).join('')}
+                              </p>
+                            </li>
+                          )
+                        })}
+                      </ol>
                     </div>
                   )}
 

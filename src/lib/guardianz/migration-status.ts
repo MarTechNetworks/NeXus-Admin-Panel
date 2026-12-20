@@ -190,7 +190,9 @@ export async function readMigrationStatus(): Promise<MigrationStatus> {
       }
     }
   } catch (e) {
-    error = e instanceof Error ? e.message : String(e)
+    // Never hand the raw message to the client: RPC errors can carry the RPC URL.
+    console.error('[guardianz] migration status read failed:', e instanceof Error ? e.name : typeof e)
+    error = 'Could not read the chain right now. Try again shortly.'
   }
 
   const reclaimed: GateState = !collection ? 'unknown' : collection.updateDelegateHeldByLmn ? 'fail' : 'pass'

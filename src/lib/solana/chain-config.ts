@@ -7,6 +7,7 @@
  */
 import { Connection } from '@solana/web3.js'
 import { rememberConnectionFetch } from './program'
+import { assertConfigMatchesPins } from './pinned'
 import { configureRpcPool, rpcPoolFetch } from './rpc-pool'
 
 export interface ChainConfig {
@@ -66,6 +67,8 @@ async function fetchChainConfig(): Promise<ChainConfig> {
     throw new Error('Unexpected /api/solana/config response shape')
   }
   const cfg = json.data as ChainConfig
+  // Refuse a config whose program ids or fee wallet differ from the pinned build-time values.
+  assertConfigMatchesPins(cfg)
   // Hand the endpoint list to the pool before anything builds a Connection from this config.
   configureRpcPool(cfg)
   return cfg

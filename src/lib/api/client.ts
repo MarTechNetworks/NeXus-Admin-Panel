@@ -30,7 +30,15 @@ export interface RequestConfig extends RequestInit {
 async function request<T>(endpoint: string, config: RequestConfig = {}): Promise<T> {
   const { params, unwrap = true, ...init } = config
   const base = endpoint.startsWith('http') ? endpoint : `${BASE_URL}${endpoint}`
-  const url = new URL(base, typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000')
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'
+  const url = new URL(base, origin)
+
+  // The bearer token only ever goes to the configured API origin (or this console's own
+  // origin when no API URL is set). An absolute URL anywhere else is refused outright.
+  const apiOrigin = new URL(BASE_URL || origin, origin).origin
+  if (url.origin !== apiOrigin) {
+    throw new Error(`Refusing to send a request to ${url.origin}: not the configured API origin.`)
+  }
 
   if (params) {
     Object.entries(params).forEach(([key, value]) => {

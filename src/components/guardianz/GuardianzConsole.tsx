@@ -57,6 +57,7 @@ import {
 } from '@/components/authority/primitives'
 import { PhaseEditor } from '@/components/guardianz/PhaseEditor'
 import { useWallet } from '@/lib/solana/wallet'
+import { getToken } from '@/lib/api/client'
 import { shortAddress } from '@/lib/authority/format'
 import { CREATOR_WALLET, GUARDIANZ_COLLECTION, LMN_CONFIG_PDA, ROYALTY_BPS } from '@/lib/guardianz/constants'
 import { OPS_WALLET } from '@/lib/guardianz/candy-machine'
@@ -101,7 +102,11 @@ function friendlyError(e: unknown): string {
 }
 
 async function fetchStatus(): Promise<MigrationStatus> {
-  const res = await fetch('/api/guardianz/status', { cache: 'no-store' })
+  const token = getToken()
+  const res = await fetch('/api/guardianz/status', {
+    cache: 'no-store',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
   if (!res.ok) throw new Error(`status ${res.status}`)
   return (await res.json()) as MigrationStatus
 }
